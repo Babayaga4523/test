@@ -45,6 +45,7 @@ td{padding:14px 12px}.desc strong{color:#193d35}.desc small{margin-top:5px}.allo
 .foot{border-left:4px solid #237154}.tot{font-size:19px}.foot p{font-size:14px}
 @media(max-width:800px){.tools-grid{grid-template-columns:1fr}.review-toolbar>div:first-child{flex-basis:100%}}
 @media(max-width:630px){.wrap{padding:0 16px}.panel,details.record{padding:20px}header{padding:32px 0 44px}.import-panel{padding:22px}.import-actions{width:100%}.import-actions .picker{flex:1}.identity{margin:14px;padding:14px}.scroll{margin:0 14px 14px}.tools-grid details.record{padding:0}.tool-content{padding:4px 18px 20px}.tools-grid summary{padding:18px}.review-toolbar .flex{width:100%}.review-toolbar .flex button{flex:1}}
+.issue-panel{border-left:4px solid #bc6d20}.issue-panel summary{display:flex;justify-content:space-between;gap:12px}.issue-count{font-size:13px;font-weight:600;color:#884911}.issue-list{padding-left:22px;margin:12px 0}.issue-list li{padding:6px 0;overflow-wrap:anywhere}.issue-list strong{display:block;color:#663a12}.issue-help{font-size:13px}.issue-clear{margin-top:8px}
 </style></head><body><header><div class="wrap"><h1>Rekap KKP Panin</h1><p>Rekap tagihan kartu korporat per periode cetak. Gunakan dokumen fiktif untuk demo.</p></div></header><main class="wrap">
 <section class="panel import-panel"><div class="bar"><div class="import-heading"><h2>Impor tagihan</h2><p>Simpan lampiran PDF dari email, lalu pilih file atau folder. Tagihan diproses di perangkat ini.</p></div><div class="flex import-actions"><label class="pick picker">Pilih PDF<input type="file" id="files" multiple accept=".pdf,application/pdf" aria-label="Pilih PDF" disabled></label><label class="pick picker" id="folderPicker" hidden>Pilih Folder<input type="file" id="folder" webkitdirectory multiple aria-label="Pilih Folder PDF" disabled></label></div></div><div id="queue" class="files"></div><p id="appStatus" role="status">Memuat pembaca PDF…</p></section>
 <div class="tools-grid"><details class="record" id="passwordTools"><summary>Buka PDF terkunci</summary><div class="tool-content">
@@ -56,6 +57,7 @@ td{padding:14px 12px}.desc strong{color:#193d35}.desc small{margin-top:5px}.allo
 <p>Salin kolom A–N dari Sheet1 di Excel, termasuk ID, Nama, Detail, dan Type Penggunaan. Referensi hanya dipakai selama halaman ini terbuka.</p>
 <label class="field">Baris dari Excel<textarea id="historyRows" rows="3" placeholder="Tempel baris dari Excel"></textarea></label>
 <div class="flex"><button type="button" id="useHistory">Gunakan referensi</button><span id="historyStatus" role="status"></span></div></div></details></div>
+<details class="record issue-panel" id="issuePanel"><summary><span>Laporan pemeriksaan</span><span class="issue-count" id="issueCount" role="status" aria-live="polite">Belum ada masalah</span></summary><p class="issue-help">Masalah pada file dan transaksi yang perlu diperiksa akan muncul di sini. Laporan hanya ditampilkan selama halaman terbuka.</p><ul class="issue-list" id="issueList"></ul><p class="issue-help" id="issueEmpty">Belum ada masalah yang perlu dilaporkan.</p><button type="button" class="issue-clear" id="clearNotices" hidden>Hapus pemberitahuan</button></details>
 <section id="review" hidden><div class="panel bar review-toolbar"><div><h2>Periksa transaksi</h2><p>Centang baris yang masuk rekap. Tempel ID dan Nama dari dua sel Excel ke kolom ID, lalu periksa kategori dan konfirmasinya.</p></div><label class="field">Periode cetak<select id="period"></select></label><div class="flex"><button type="button" id="openAll">Buka semua transaksi</button><button type="button" id="closeAll">Tutup semua transaksi</button></div></div><div id="records"></div>
 <div class="panel foot"><div class="bar"><div><div class="tot" id="totals"></div><p id="pending"></p></div><div class="flex"><button class="primary" id="export">Unduh Excel</button></div></div><p id="resultMsg" role="status"></p></div></section>
 </main>
@@ -323,7 +325,8 @@ async function extract(file,password,onOpen){
     const s={rows:[],seen:new Set(),expected:0};
     for(let n=1;n<=pdf.numPages;n++){
       const page=await pdf.getPage(n);
-      readPage(linesOf(await page.getTextContent(),page.view),s,n);
+      try{readPage(linesOf(await page.getTextContent(),page.view),s,n);}
+      catch(err){throw Error('Halaman '+n+': '+(err.message||'isi PDF tidak terbaca.'));}
     }
     if(!s.period||s.opening===undefined||(!s.rows.length&&s.opening!==10000&&!s.interestLabel))throw Error('Tabel tagihan tidak terbaca. Gunakan PDF teks Panin Corporate dengan format seperti contoh. PDF hasil scan belum didukung.');
     if(s.expected&&s.seen.size!==s.expected)throw Error('Sebagian halaman transaksi tidak terbaca. Periksa kelengkapan PDF.');
@@ -518,6 +521,45 @@ function makeWorkbook(statements){
 
 const queue=[],integer=new Intl.NumberFormat('id-ID');
 function el(tag,text,cls){const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;}
+const notices=[];
+function notifyIssue(where,message,advice){
+ const key=where+'|'+message;
+ if(!notices.some(n=>n.key===key))notices.push({key,where,message,advice});
+ if(notices.length>20)notices.shift();
+ $('issuePanel').open=true;renderIssues();
+}
+function renderIssues(){
+ const issues=[...notices];
+ for(const q of queue){
+  if(q.state==='error')issues.push({where:'File: '+(q.label||q.file.name),message:q.message,advice:'Periksa format dan kelengkapan PDF, atau hapus file ini dari antrean.'});
+  else if(q.state==='password')issues.push({where:'File: '+(q.label||q.file.name),message:q.message,advice:'Masukkan password yang sesuai untuk membuka file.'});
+ }
+ const seenCards=new Set();
+ for(const s of active()){
+  if(!s.last4||!normal(s.holder))continue;
+  const key=normal(s.holder)+'|'+s.last4;
+  if(seenCards.has(key))issues.push({where:s.name||'Tagihan',message:'Ada lebih dari satu tagihan untuk kartu dan periode yang sama.',advice:'Periksa antrean dan hapus tagihan yang tidak diperlukan.'});
+  seenCards.add(key);
+ }
+ for(const s of active()){
+  const who=s.name||'Tagihan tanpa nama';
+  if(!s.name.trim()||!s.id.trim())issues.push({where:who,message:'Nama atau ID belum lengkap.',advice:'Isi identitas untuk menghasilkan rekap lengkap.'});
+  if(s.reviewInterest&&!s.interestResolved)issues.push({where:who,message:'Bunga belum diperiksa.',advice:'Periksa bunga pada tagihan dan pilih tindakan yang sesuai.'});
+  s.rows.forEach((r,i)=>{
+   if(!r.included||r.autodebit)return;
+   if(r.bad?.size)issues.push({where:who+' · transaksi '+(i+1),message:'Angka alokasi tidak valid.',advice:'Isi rupiah bulat tanpa pemisah ribuan.'});
+   else if(!completeRow(r))issues.push({where:who+' · transaksi '+(i+1),message:'Kategori atau alokasi belum lengkap.',advice:'Periksa kategori, konfirmasi, dan jumlah alokasi.'});
+  });
+ }
+ const list=$('issueList');list.replaceChildren();
+ for(const item of issues.slice(0,100)){
+  const li=el('li'),title=el('strong',item.where),detail=el('span',item.message+' '+item.advice);li.append(title,detail);list.append(li);
+ }
+ if(issues.length>100)list.append(el('li','Menampilkan 100 dari '+issues.length+' masalah. Selesaikan sebagian untuk melihat sisanya.'));
+ $('issueCount').textContent=issues.length?issues.length+' perlu diperiksa':'Belum ada masalah';
+ $('issueEmpty').hidden=!!issues.length;$('clearNotices').hidden=!notices.length;
+}
+$('clearNotices').onclick=()=>{notices.length=0;renderIssues();};
 function button(label,fun){const b=el('button',label);b.type='button';b.onclick=fun;return b;}
 function field(title,input){const l=el('label',title,'field');l.append(input);return l;}
 function input(value,label){const i=el('input');i.value=value||'';i.setAttribute('aria-label',label);return i;}
@@ -585,10 +627,11 @@ async function readFile(q,password,refresh=true){
   const dup=duplicateOf(s,q);
   if(dup){q.s=s;q.state='duplicate';q.message='Duplikat '+dup.file.name+' · dilewati.';}
   else{q.s=s;q.state='ok';q.message=periodText(s.month)+' · '+s.rows.length+' transaksi';}
-  if(copyFailed)q.message+=' · Salinan tanpa password gagal dibuat.';
+  if(copyFailed){q.message+=' · Salinan tanpa password gagal dibuat.';notifyIssue('Salinan PDF: '+(q.label||q.file.name),'PDF berhasil dibaca, tetapi salinan tanpa password gagal dibuat.','Coba lagi atau simpan PDF asli.');}
  }catch(err){
   if(err.name==='PasswordException'){q.state='password';q.message=password?'Password ditolak. Coba lagi.':'PDF terkunci. Isi password file ini.';$('passwordTools').open=true;}
-  else{q.state='error';q.message=err.message||'PDF tidak terbaca.';}
+  else{q.state='error';q.message=err.name==='InvalidPDFException'?'Struktur PDF rusak atau bukan PDF yang valid.':err.message||'PDF tidak terbaca.';}
+  if(q.state==='error'||(q.state==='password'&&password))$('issuePanel').open=true;
  }finally{paintFile(q);$('zipCopies').hidden=!queue.some(item=>item.unlocked);if(refresh)renderReview();}
 }
 const fileTests=new Intl.Collator('id',{numeric:true,sensitivity:'base'});
@@ -620,8 +663,8 @@ async function unlockBatch(){
  const locked=queue.filter(q=>q.state==='password'),status=$('unlockStatus');
  if(!locked.length){status.textContent=queue.length?'Tidak ada PDF yang menunggu password.':'Pilih PDF atau folder untuk memakai daftar ini.';return;}
  let passwords;
- try{passwords=passwordAssignments(locked,$('batchPasswords').value);}catch(err){status.textContent=err.message;return;}
- if(!passwords.some(Boolean)){status.textContent='Nama file tidak cocok. Untuk nama ganda, pakai jalur folder yang tampil di antrean.';return;}
+ try{passwords=passwordAssignments(locked,$('batchPasswords').value);}catch(err){status.textContent=err.message;notifyIssue('Daftar password',err.message,'Periksa daftar dan coba lagi.');return;}
+ if(!passwords.some(Boolean)){status.textContent='Nama file tidak cocok. Untuk nama ganda, pakai jalur folder yang tampil di antrean.';notifyIssue('Daftar password',status.textContent,'Pastikan nama dan jalur sesuai antrean.');return;}
  $('batchPasswords').value='';batchUnlocking=true;$('unlockBatch').disabled=true;$('files').disabled=true;$('folder').disabled=true;
  try{
   for(const [i,q] of locked.entries()){
@@ -642,11 +685,11 @@ $('zipCopies').onclick=async()=>{
 };
 async function enqueueFiles(files){
  if(batchReading||!files.length)return;
- if(queue.length+files.length>250){$('appStatus').textContent='Maksimal 250 file dalam antrean. Kurangi pilihan atau hapus file sebelumnya.';return;}
+ if(queue.length+files.length>250){$('appStatus').textContent='Maksimal 250 file dalam antrean. Kurangi pilihan atau hapus file sebelumnya.';notifyIssue('Impor PDF',$('appStatus').textContent,'Pilih lebih sedikit file.');return;}
  const pdfs=files.filter(f=>/\.pdf$/i.test(f.name)||f.type==='application/pdf');
  const skipped=files.length-pdfs.length;
  const skippedText=skipped?' · '+skipped+' file non-PDF dilewati':'';
- if(!pdfs.length){$('appStatus').textContent='Tidak ada PDF yang bisa dimasukkan.'+skippedText;return;}
+ if(!pdfs.length){$('appStatus').textContent='Tidak ada PDF yang bisa dimasukkan.'+skippedText;notifyIssue('Impor PDF',$('appStatus').textContent,'Pilih file PDF.');return;}
  const display=f=>f.webkitRelativePath||f.name;
  pdfs.sort((a,b)=>fileTests.compare(display(a),display(b)));
  batchReading=true;$('files').disabled=true;$('folder').disabled=true;
@@ -690,6 +733,7 @@ function updateTotals(){
  $('export').disabled=blocked;
  if(downloadUrl){URL.revokeObjectURL(downloadUrl);downloadUrl=undefined;}
  $('resultMsg').textContent='';
+ renderIssues();
 }
 function renderReview(){
  const months=[...new Set(ready().map(q=>q.s.month))].sort().reverse(),prev=$('period').value;
@@ -821,7 +865,7 @@ $('openAll').onclick=()=>$('records').querySelectorAll('details.record').forEach
 $('closeAll').onclick=()=>$('records').querySelectorAll('details.record').forEach(panel=>{panel.open=false;});
 $('useHistory').onclick=()=>{
  const source=$('historyRows');
- if(source.value.length>4_000_000){$('historyStatus').textContent='Pilih lebih sedikit baris referensi.';return;}
+ if(source.value.length>4_000_000){$('historyStatus').textContent='Pilih lebih sedikit baris referensi.';notifyIssue('Referensi rekap',$('historyStatus').textContent,'Kurangi data yang ditempel.');return;}
  const count=loadHistory(source.value);
  if(count){
   for(const {s} of ready()){
@@ -836,6 +880,7 @@ $('useHistory').onclick=()=>{
   source.value='';renderReview();
  }
  $('historyStatus').textContent=count?count+' baris referensi dibaca. Periksa ID dan kategori sebelum ekspor.':'Salin baris transaksi beserta kolom A sampai N.';
+ if(!count)notifyIssue('Referensi rekap',$('historyStatus').textContent,'Pastikan nomor baris dan kolom A–N disalin dari Sheet1.');
 };
 function download(){
  updateTotals();
@@ -849,14 +894,14 @@ function download(){
   link.href=downloadUrl;link.download=filename;
   $('resultMsg').replaceChildren('Jika unduhan belum muncul, klik ',link,'.');
   link.click();
- }catch(err){$('resultMsg').textContent=err.message;}
+ }catch(err){$('resultMsg').textContent=err.message;notifyIssue('Ekspor Excel',err.message||'File Excel gagal dibuat.','Periksa data lalu coba lagi.');}
 }
 $('export').onclick=download;
 
 try{
  pdfjs=await import(moduleUrl('pdf-code'));pdfjs.GlobalWorkerOptions.workerSrc=moduleUrl('worker-code');
  $('files').disabled=false;$('folder').disabled=!supportsFolder;$('folderPicker').hidden=!supportsFolder;$('appStatus').textContent=supportsFolder?'':'Browser ini tidak mendukung pemilihan folder. Gunakan Pilih PDF untuk memilih beberapa file sekaligus.';
-}catch{$('appStatus').textContent='Gagal memuat aplikasi. Unduh file HTML dan buka dengan Chrome atau Edge terbaru.';}
+}catch{$('appStatus').textContent='Gagal memuat aplikasi. Unduh file HTML dan buka dengan Chrome atau Edge terbaru.';notifyIssue('Memuat aplikasi',$('appStatus').textContent,'Pastikan file HTML lengkap dan browser diperbarui.');}
 
 </script><script type="text/plain" id="pdfjs-license">
                                  Apache License
